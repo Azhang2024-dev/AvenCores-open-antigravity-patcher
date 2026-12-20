@@ -1,7 +1,7 @@
 # Open AG Patcher：Antigravity 2.42.0 兼容修复计划
 
 - 制定时间：2026-12-20（Asia/Shanghai）
-- 状态：待执行
+- 状态：已完成（执行结果与偏差见第 7 节）
 - 上游仓库：`https://github.com/trustybird/AvenCores-open-antigravity-patcher`（提交 `b59258fbc2f4c397e3b752c5a9033b5185bd9641`，Release `1.3.8`）
 - 已确认的失败原因：安装的 Antigravity 2.42.0（x86-64）在 `language_server.exe` 的校验位置使用带 32 位位移的栈读取指令 `mov rdx, [rsp+0x88]`（8 字节）；上游 1.3.8 的 `MANAGER_GATE_X64` 只接受单字节位移的短编码（5 字节），真实文件命中 0 次，报 `gate signature not found (unsupported version?)`，未写入任何内容。
 
@@ -89,8 +89,18 @@
 
 ## 6. 验收标准
 
-- [ ] 个人账号下存在新的 Fork 仓库，且远程包含独立修复分支。
-- [ ] 两份提交（计划、修复）可在远程查看。
-- [ ] 新测试全部通过；真实 2.42.0 原件只读扫描命中唯一 unpatched 位置。
-- [ ] 真实文件副本可完成修补并匹配 patched 模板，原件哈希不变。
-- [ ] 构建出的 Windows 可执行文件可供用户自行运行；仓库工作区不包含令牌和构建缓存。
+- [x] 个人账号下存在新的 Fork 仓库，且远程包含独立修复分支。
+- [x] 计划、修复两份提交可在远程查看。
+- [x] 新测试全部通过；真实 2.42.0 原件只读扫描命中唯一 unpatched 位置。
+- [x] 真实文件副本可完成修补并匹配 patched 模板，原件哈希不变。
+- [x] 构建出的 Windows 可执行文件已通过隔离副本端到端验证；仓库工作区不包含令牌和构建缓存。
+
+## 7. 执行后记（2026-12-20）
+
+1. 已创建 Fork `Azhang2024-dev/AvenCores-open-antigravity-patcher`，分支 `fix/antigravity-2.42-gate`；本计划先单独提交。
+2. 核心修改位于 `source/patcher/manager/patcher.py`：x64 Manager 校验门的读取段改为明确接受合法的 disp8（`44/4c/54/5c/64/6c/74/7c`）和 disp32（`84/8c/94/9c/a4/ac/b4/bc`）两种 `[rsp+disp]` ModRM 编码；补丁的 6 个替换字节不变。新增 `test-manager/test_manager_gate.py`，7 项测试在 Python 3.12 与 3.14 下均通过。
+3. 只读扫描本机原始 2.42.0：`MANAGER_GATE.resolve` 唯一命中 `unpatched`，偏移 `0x25350a1`（RVA `0x2535aa1`），`get_status` 返回 `unpatched`。
+4. 使用项目自身 `do_patch_manager` 修补 `validation/isolated/language_server.exe` 成功（仅隔离副本）：文件大小 `251,691,160` 不变，仅偏移 `0x25350a1, 0x25350a2, 0x25350a4, 0x25350a5, 0x25350a6`（共5处字节值变化，位于原6字节改写窗口）不同；修改后 SHA-256 为 `167f98503bb1c6ef29547bb8dc9f4fe326efe80b6d6c9159e413102acabf523e`，状态 `patched`，`.agybak` 哈希等于原件。安装位置原件的 SHA-256 前后均为 `2d697d329d0653b2cc0252898e2bf59e877d977aa9e53e554c89f8a6dc91073c`。
+5. 构建偏差：按上游参数用 PyInstaller 6.22.3（Python 3.12）构建的单文件 EXE 在本自动化环境启动时失败，报 `Could not create temporary directory!`；换 PyInstaller 6.16.0、Python 3.14，以及用最小 hello 程序复测均在同一启动阶段失败，说明这是本地 PyInstaller onefile 运行时解包问题，非补丁源码问题。改用 `--onedir`（Python 3.14.6 + PyInstaller 6.16.0，保留 `--uac-admin --icon --name --noupx --version-file`，版本资源仍为 1.3.8）构建成功；输出不提交到 Git。
+6. `release/Open_AG_Patcher_Windows/Open_AG_Patcher_Windows.exe` 已对第二份隔离副本实际执行菜单 `[2]`：显示 `PATCH COMPLETE`、门 `hasValidAuth=true (x64) @ 0x25350a1`，副本 SHA-256 与源码验证结果相同，备份哈希等于原件，本机安装文件哈希不变。验证后停在菜单等待输入，由诊断方终止；补丁动作本身已经完成。
+7. `dist/` 中的实验性 onefile 产物为失败试验，不用于交付；可用构建位于 `release/`。未修改本机安装的 Antigravity，未向其写入补丁，也未验证被修改程序的运行/网络效果。

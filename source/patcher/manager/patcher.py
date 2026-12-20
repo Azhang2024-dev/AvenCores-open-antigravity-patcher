@@ -94,9 +94,22 @@ class MultiGate:
 # ldrb w3,[x0,#8] ; tbz w3,#0,skip  ->  mov w3,#1 ; strb w3,[x0,#8] (arm64)
 # (hasValidAuth=true)
 # (wildcarded/re.S displacements)
+# x64 stack-frame changes can move the token slot beyond +127, making the
+# compiler switch the load from disp8 (5 bytes) to disp32 (8 bytes). Antigravity
+# 2.40+ uses disp32 here, so accept both forms while keeping the surrounding
+# cmp/je and store context strict. Valid ModRM registers for [rsp+disp]:
+#   disp8:  mod=01, rm=100 (SIB) -> 44,4c,54,5c,64,6c,74,7c
+#   disp32: mod=10, rm=100 (SIB) -> 84,8c,94,9c,a4,ac,b4,bc
+_MANAGER_GATE_X64_TOKEN_LOAD = (
+    rb"(?:"
+    rb"\x48\x8b[\x44\x4c\x54\x5c\x64\x6c\x74\x7c]\x24."  # mov r64, [rsp+disp8]
+    rb"|"
+    rb"\x48\x8b[\x84\x8c\x94\x9c\xa4\xac\xb4\xbc]\x24...."  # mov r64, [rsp+disp32]
+    rb")"
+)
 MANAGER_GATE_X64 = Gate(
-    rb"\x80\x78\x08\x00\x74.\x48\x8b.\x24.\x48\x89.\x60",
-    rb"\xc6\x40\x08\x01\x90\x90\x48\x8b.\x24.\x48\x89.\x60",
+    rb"\x80\x78\x08\x00\x74." + _MANAGER_GATE_X64_TOKEN_LOAD + rb"\x48\x89.\x60",
+    rb"\xc6\x40\x08\x01\x90\x90" + _MANAGER_GATE_X64_TOKEN_LOAD + rb"\x48\x89.\x60",
     b"\xc6\x40\x08\x01\x90\x90",
     offset=0,
     desc="hasValidAuth=true (x64)",
