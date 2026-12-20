@@ -1,6 +1,6 @@
 # 补丁工具目标校验与文件锁处理修改计划
 
-制定日期：2026-12-20。状态：计划，不改源码。
+制定日期：2026-12-20。状态：已实现并通过隔离验证；执行记录见第 8 节。
 
 ## 0. 先说眼前怎么用
 
@@ -71,3 +71,16 @@
 4. 实机验证后，把桌面快捷方式改指新版本目录；当前仍在运行的旧 1.3.8 进程需要先退出，否则 Windows 会锁住正在运行的 EXE。
 
 本次不混入其它改动：Antigravity 二进制补丁语义不变，不修改本机 Antigravity，也不顺手重写内置更新检查（旧仓库地址问题是独立项）。
+
+## 8. 执行记录（2026-12-20）
+
+- 计划提交：`a75f88d`（新分支 `fix/manager-target-and-lock-diagnostics` 的首个提交）。
+- 实现提交：`a1bf6a0` `fix(manager): validate targets and diagnose file locks`，版本号升至 1.3.9（`constants.py`、`version.txt`）。
+- 新增/修改：Manager 目标解析返回结构化结果并自动改写桌面启动器；CLI 显示 `Source`、`invalid target`、`not applicable` 和 `unknown (signature not matched)`；`winlock.py` 使用 Win32 `CreateFileW` 获取真实错误码、枚举进程路径/句柄持有者、只终止确认的 PID、轮询释放；`do_patch_manager` 双重校验目标。
+- 自动测试：`test-manager` 30 项通过（原 7 项门匹配 + 目标解析 9 + CLI 展示 2 + 消息/流程安全 5 + Windows 真实锁/范围关闭/轮询 7）。测试使用本机原生 Python 3.14.6；其 `test_winlock` 用独立辅助进程独占文件，确认识别 PID、只终止该 PID、同名旁观进程存活、解除后继续。
+- 源码真实副本验证：`validation/v139-validation.json` 全部断言通过。原始 2.42.0 安装未修改；未锁副本修补后为预期哈希 `167f9850…cabf523e`；第二份副本由真实辅助进程锁定，报 `in_use` / WinError 32，列出 PID、只关闭该 PID、轮询到可写并完成修补。桌面启动器作为参数/目标自动回到 `language_server.exe`。
+- 构建：Python 3.14.6 + PyInstaller 6.16.0 onedir 成功，EXE 产品/文件版本 1.3.9，位于 `release/v1.3.9/Open_AG_Patcher_Windows/Open_AG_Patcher_Windows.exe`（2,352,020 字节，SHA-256 `E004BA4F…4800C3E1`）。ZIP 9,540,946 字节，SHA-256 `4E674EA5…3C67C2B7`。
+- 构建 EXE 只读探测：正常启动显示 v1.3.9、Target `language_server.exe`、Source `auto-detected`、240.0 MB、not patched；带 Antigravity.exe 参数时明确说明改写为后端，Source `command-line argument`。
+- 构建 EXE 隔离副本：`validation/v139-exe-validation.json` 验证对 `v139-exe-normal/language_server.exe` 完成修补并显示 `PATCH COMPLETE @ 0x25350a1`，副本哈希与源码验证一致，备份等于原件，安装原件不变。成功界面后进程由验证方终止，因为原 CLI 的 pause 使用 msvcrt.getch 直接读控制台，管道不能发送回车；退出码1是终止所致。
+- 已知构建运行时差异：冻结的 PyInstaller EXE 中 Restart Manager `RmStartSession` 返回29，故非映像路径的任意句柄持有者可能只显示“holder could not be identified”，不会误报 PID，也不会自动关闭未知进程；按可执行映像路径匹配不依赖该 API，冻结探针已确认能找到自身 EXE 的 PID。实际 Antigravity 占用 `language_server.exe`/`Antigravity.exe` 属于映像路径匹配；任意临时文件辅助进程的 PID 识别由原生源码测试覆盖。
+- GitHub Release 标签：`v1.3.9-ag2.42-fix.2`；资产：`Open_AG_Patcher_Windows_1.3.9_Antigravity-2.42-fix.zip`；正式发布与下载回验、桌面快捷方式切换结果见独立交付报告。
