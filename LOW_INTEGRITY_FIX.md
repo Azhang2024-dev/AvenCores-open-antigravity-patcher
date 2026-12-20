@@ -1,6 +1,6 @@
 # v1.3.10 Low integrity 构建产物修复记录
 
-日期：2026-12-20。状态：已实现、验证、发布。
+日期：2026-12-20。状态：已实现、验证、发布，并已用正式安装的 v1.3.10 完成本机 Antigravity 实际修补。
 
 ## 1. 报错与根因
 
@@ -48,7 +48,8 @@ Windows 完整性机制禁止 Low 进程写 Medium 及以上对象，即使 DACL
 - Low 构建自测：未改标签的 v1.3.10 staging EXE 启动真实原目标，输出 `runs at Low integrity (0x1000)` 和重新解压提示；原目标哈希保持 `2d697d32...91073c`，没有生成备份或改动。
 - 正式安装副本（与发布 ZIP 字节一致）在普通目录启动：实际令牌完整性 RID `0x3000`（High，当前系统 UAC 已关闭且 Explorer 为 High）；复制该进程令牌对原目标做非写入 `GENERIC_READ|GENERIC_WRITE` 探针返回成功。
 - 同安装 EXE 修补新的普通目录隔离副本：显示 `PATCH COMPLETE`、`hasValidAuth=true (x64) @ 0x25350a1`；补丁后 SHA-256 `167f98503bb1c6ef29547bb8dc9f4fe326efe80b6d6c9159e413102acabf523e`，备份哈希为原始 `2d697d32...91073c`。
-- 本机安装的 Antigravity 原文件在本次诊断、构建、安装验证全过程中保持原始哈希，未写入；只有隔离副本被修改。桌面快捷方式实际启动验证后结束测试实例。
+- 在最终应用前，本机安装的 Antigravity 原文件在诊断、构建、安装和隔离验证全过程中保持原始哈希，未写入；只有隔离副本被修改。桌面快捷方式实际启动验证得到 `PID 18596`、安装目录真实路径、文件/产品版本 `1.3.10`、进程令牌 RID `0x3000`（High），验证后结束该菜单实例。
+- **最终实际应用**：用正式安装的 v1.3.10 对 `%LOCALAPPDATA%\Programs\antigravity\resources\bin\language_server.exe` 正常执行菜单项 `2`。输出 `PATCH COMPLETE`、`hasValidAuth=true (x64) @ 0x25350a1`；目标大小保持 `251,691,160` 字节，SHA-256 由 `2d697d32...dc91073c` 变为 `167f98503bb1c6ef29547bb8dc9f4fe326efe80b6d6c9159e413102acabf523e`。工具在同目录创建 `language_server.exe.agybak`，备份哈希为原始 `2d697d32...dc91073c`。实际修补后已结束 patcher 进程，当前无 patcher/Antigravity 进程运行。日志：`validation\v1310-actual-install-patch.log` 与同名 JSON。
 
 ## 5. 操作建议
 
