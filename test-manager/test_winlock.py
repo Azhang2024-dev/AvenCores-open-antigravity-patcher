@@ -81,6 +81,14 @@ class WindowsTargetAccessTests(unittest.TestCase):
         self.assertEqual(access.state, wl.STATE_WRITABLE)
         self.assertTrue(access.writable)
 
+    def test_process_integrity_probe_reports_current_process_level(self):
+        rid = wl.process_integrity_rid()
+        self.assertIsNotNone(rid)
+        self.assertGreaterEqual(rid, wl.SECURITY_MANDATORY_MEDIUM_RID)
+        self.assertEqual(wl.integrity_level_name(0x1000), "Low")
+        self.assertEqual(wl.integrity_level_name(0x2000), "Medium")
+        self.assertEqual(wl.integrity_level_name(0x3000), "High")
+
     def test_read_only_attribute_is_not_reported_as_running(self):
         os.chmod(self.target, stat.S_IREAD)
         access = wl.check_target_access(str(self.target))

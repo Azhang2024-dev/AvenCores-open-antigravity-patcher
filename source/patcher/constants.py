@@ -1,4 +1,4 @@
-VERSION = "1.3.9"
+VERSION = "1.3.10"
 MIN_AG_VERSION = "2.5.5"
 MIN_ANTIGRAVITY_VERSION = "2.15.0"
 DOWNLOAD_URL = "https://antigravity.google/download"
@@ -19,4 +19,3 @@ COLOR_GRAY = CSI + "90m"
 COLOR_WHITE = CSI + "97m"
 COLOR_MAGENTA = CSI + "35m"
 COLOR_UNDERLINE = CSI + "4m"
-

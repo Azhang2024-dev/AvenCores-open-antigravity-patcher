@@ -31,6 +31,7 @@ from patcher.utils.file import (
 )
 from patcher.utils.update import handle_patch_failure
 from patcher.utils.winlock import (
+    SECURITY_MANDATORY_MEDIUM_RID,
     STATE_ACCESS_DENIED,
     STATE_IN_USE,
     STATE_MISSING,
@@ -39,8 +40,10 @@ from patcher.utils.winlock import (
     check_target_access,
     collect_close_pids,
     format_holders,
+    integrity_level_name,
     terminate_pids,
     wait_for_writable,
+    process_integrity_rid,
 )
 from patcher.utils.atomic import atomic_replace_posix, apply_patches_to_data
 
@@ -199,7 +202,7 @@ def is_locked(path):
     return check_target_access(path).state == STATE_IN_USE
 
 
-def _report_access_problem(access, prefix="Target file"):
+def _report_access_problem(access, prefix="Target file", integrity_getter=None):
     """Print an evidence-based explanation for a non-writable target."""
     code = f" (Windows error {access.winerror})" if getattr(access, "winerror", None) else ""
     if access.state == STATE_IN_USE:
@@ -212,7 +215,15 @@ def _report_access_problem(access, prefix="Target file"):
         err(f"{prefix} is read-only{code}. Clear its read-only attribute and retry.")
     elif access.state == STATE_ACCESS_DENIED:
         err(f"Opening {prefix.lower()} for writing was denied{code}.")
-        hint("This indicates a permissions/ACL or security-software denial. It does not prove Antigravity is running.")
+        try:
+            rid = (integrity_getter or process_integrity_rid)()
+        except Exception:
+            rid = None
+        if rid is not None and rid < SECURITY_MANDATORY_MEDIUM_RID:
+            hint(f"This patcher process runs at {integrity_level_name(rid)} integrity (0x{rid:x}). Low-integrity processes cannot write files whose integrity is Medium or higher.")
+            hint("The EXE likely inherited a Low integrity label from its build or extraction folder. Re-extract the release ZIP into a normal user folder and retry.")
+        else:
+            hint("This indicates a permissions/ACL or security-software denial. It does not prove Antigravity is running.")
     elif access.state == STATE_MISSING:
         err(f"{prefix} was not found at {access.path}")
     elif access.state == STATE_OTHER:

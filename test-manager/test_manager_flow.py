@@ -59,6 +59,26 @@ class ManagerFlowSafetyTests(unittest.TestCase):
         self.assertIn("read-only", out.getvalue())
         self.assertNotIn("running", out.getvalue())
 
+    def test_access_denied_in_low_integrity_process_explains_integrity_not_running(self):
+        access = TargetAccess("access_denied", r"C:\demo\language_server.exe", winerror=5)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _report_access_problem(access, integrity_getter=lambda: 0x1000)
+        text = out.getvalue()
+        self.assertIn("runs at Low integrity (0x1000)", text)
+        self.assertIn("cannot write files whose integrity is Medium or higher", text)
+        self.assertIn("Re-extract the release ZIP", text)
+        self.assertNotIn("does not prove Antigravity is running", text)
+
+    def test_access_denied_at_medium_integrity_keeps_acl_and_security_hint(self):
+        access = TargetAccess("access_denied", r"C:\demo\language_server.exe", winerror=5)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            _report_access_problem(access, integrity_getter=lambda: 0x2000)
+        text = out.getvalue()
+        self.assertIn("permissions/ACL or security-software denial", text)
+        self.assertNotIn("Low integrity", text)
+
     def test_unknown_holder_does_not_invent_a_process(self):
         access = TargetAccess("in_use", r"C:\demo\language_server.exe", winerror=33, holders=())
         out = io.StringIO()

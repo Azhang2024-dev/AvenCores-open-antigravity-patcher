@@ -25,6 +25,26 @@ STATE_ACCESS_DENIED = "access_denied"
 STATE_MISSING = "missing"
 STATE_OTHER = "other"
 
+SECURITY_MANDATORY_LOW_RID = 0x1000
+SECURITY_MANDATORY_MEDIUM_RID = 0x2000
+
+
+def integrity_level_name(rid: int) -> str:
+    """Return the Windows mandatory integrity level name for an RID."""
+    if rid >= 0x5000:
+        return "Protected"
+    if rid >= 0x4000:
+        return "System"
+    if rid >= 0x3000:
+        return "High"
+    if rid >= 0x2100:
+        return "Medium Plus"
+    if rid >= SECURITY_MANDATORY_MEDIUM_RID:
+        return "Medium"
+    if rid >= SECURITY_MANDATORY_LOW_RID:
+        return "Low"
+    return "Untrusted"
+
 
 @dataclass(frozen=True)
 class ProcessHolder:
@@ -227,6 +247,43 @@ def _readonly_attribute(path: str) -> bool:
         return bool(attrs & getattr(stat, "FILE_ATTRIBUTE_READONLY", 0x1))
     except OSError:
         return False
+
+
+def process_integrity_rid() -> int | None:
+    """Return this process's mandatory integrity RID, or None if unavailable."""
+    if os.name != "nt":
+        return None
+    token = wintypes.HANDLE()
+    kernel32 = _win_dll("kernel32")
+    advapi32 = _win_dll("advapi32")
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    advapi32.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+    advapi32.OpenProcessToken.restype = wintypes.BOOL
+    advapi32.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+    advapi32.GetTokenInformation.restype = wintypes.BOOL
+    advapi32.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+    advapi32.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+    advapi32.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+    advapi32.GetSidSubAuthority.restype = ctypes.POINTER(wintypes.DWORD)
+    if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)):
+        return None
+    try:
+        needed = wintypes.DWORD()
+        advapi32.GetTokenInformation(token, 25, None, 0, ctypes.byref(needed))
+        if not needed.value:
+            return None
+        buffer = ctypes.create_string_buffer(needed.value)
+        if not advapi32.GetTokenInformation(token, 25, buffer, needed.value, ctypes.byref(needed)):
+            return None
+        sid = ctypes.c_void_p.from_buffer(buffer).value
+        if not sid:
+            return None
+        count = advapi32.GetSidSubAuthorityCount(sid).contents.value
+        if not count:
+            return None
+        return int(advapi32.GetSidSubAuthority(sid, count - 1).contents.value)
+    finally:
+        _KERNEL32.CloseHandle(token)
 
 
 def classify_target_error(error: OSError, path: str, holder_finder: Callable[[str], tuple] | None = None) -> TargetAccess:
