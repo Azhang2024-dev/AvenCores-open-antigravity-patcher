@@ -45,8 +45,14 @@ from patcher.ide.patcher import is_already_patched, do_patch, do_restore
 from patcher.agy.discovery import find_agy_binary, resolve_agy_path
 from patcher.agy.patcher import is_already_patched as is_agy_patched, do_patch_agy, do_restore_agy
 
-from patcher.manager.discovery import find_manager_binary, resolve_manager_path, get_antigravity_version
-from patcher.manager.patcher import is_already_patched as is_mgr_patched, do_patch_manager, do_restore_manager
+from patcher.manager.discovery import (
+    find_manager_binary,
+    get_antigravity_version,
+    is_manager_backend,
+    resolve_manager_path,
+    resolve_manager_target,
+)
+from patcher.manager.patcher import get_status as get_manager_status, do_patch_manager, do_restore_manager
 
 from patcher.vscode.discovery import (
     find_extension_js,
@@ -187,12 +193,16 @@ def offer_download_and_block(software_name="Antigravity", target_type=None):
                 else:
                     err(f"Could not resolve a valid {software_name} target (main.js not found).")
             elif target_type == "manager" or software_name == "Antigravity 2.0":
-                new_path = resolve_manager_path(raw)
-                if new_path and os.path.isfile(new_path):
+                resolution = resolve_manager_target(raw)
+                if resolution.ok:
+                    if resolution.redirected_from_launcher:
+                        info(resolution.reason)
                     ok(f"{software_name} path updated!")
-                    return new_path
+                    return resolution.path
                 else:
-                    err(f"Could not resolve a valid {software_name} target (language_server not found).")
+                    err(f"Could not resolve a valid {software_name} target.")
+                    if resolution.reason:
+                        hint(resolution.reason)
             elif target_type == "agy" or software_name == "Antigravity CLI":
                 new_path = resolve_agy_path(raw)
                 if new_path and os.path.isfile(new_path):
@@ -218,7 +228,7 @@ def _kv(label, value_text, value_color):
     print(f"      {label:<9}{color(value_text, value_color)}")
 
 
-def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path="", vscode_agy_path="", show_search_line=False):
+def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path="", vscode_agy_path="", show_search_line=False, manager_source=""):
     if show_search_line:
         info("Searching for installations...")
 
@@ -251,18 +261,29 @@ def print_target_info(main_js_path, manager_path="", agy_path="", vscode_path=""
     # 2. Antigravity 2.0 Info
     print_menu_section("ANTIGRAVITY 2.0")
     _kv("Target:", manager_path if manager_path else "Not found", COLOR_CYAN)
+    if manager_source:
+        _kv("Source:", manager_source, COLOR_CYAN)
     if manager_path and os.path.isfile(manager_path):
-        _kv("Status:", "found", COLOR_GREEN)
-        patched = is_mgr_patched(manager_path)
-        _kv("Patch:", "already patched" if patched else "not patched",
-            COLOR_YELLOW if patched else COLOR_GREEN)
-        
-        ver_str = get_antigravity_version(manager_path)
-        _kv("Version:", ver_str if ver_str else "not detected",
-            COLOR_GREEN if ver_str else COLOR_YELLOW)
+        if not is_manager_backend(manager_path):
+            _kv("Status:", "invalid target", COLOR_RED)
+            _kv("Patch:", "not applicable", COLOR_RED)
+            _kv("Hint:", "Antigravity.exe is the desktop launcher; select language_server.exe", COLOR_YELLOW)
+        else:
+            _kv("Status:", "found", COLOR_GREEN)
+            state, _ = get_manager_status(manager_path)
+            if state == "patched":
+                _kv("Patch:", "already patched", COLOR_YELLOW)
+            elif state == "unpatched":
+                _kv("Patch:", "not patched", COLOR_GREEN)
+            else:
+                _kv("Patch:", "unknown (signature not matched)", COLOR_YELLOW)
 
-        size = file_size(manager_path)
-        _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
+            ver_str = get_antigravity_version(manager_path)
+            _kv("Version:", ver_str if ver_str else "not detected",
+                COLOR_GREEN if ver_str else COLOR_YELLOW)
+
+            size = file_size(manager_path)
+            _kv("Size:", format_bytes(size), COLOR_GREEN if size > 0 else COLOR_YELLOW)
     else:
         _kv("Status:", "not found", COLOR_YELLOW)
 
@@ -354,12 +375,13 @@ def show_about():
 
 
 
-def redraw_main_screen(main_js_path, manager_path="", agy_path="", vscode_path="", vscode_agy_path="", show_search_line=False):
+def redraw_main_screen(main_js_path, manager_path="", agy_path="", vscode_path="", vscode_agy_path="", show_search_line=False, manager_source=""):
 
     clear_screen()
     print_banner()
     print_target_info(main_js_path, manager_path, agy_path, vscode_path=vscode_path,
-                      vscode_agy_path=vscode_agy_path, show_search_line=show_search_line)
+                      vscode_agy_path=vscode_agy_path, show_search_line=show_search_line,
+                      manager_source=manager_source)
     print()
     print_update_status_notice()
 
@@ -430,6 +452,7 @@ def run_cli():
     vscode_path = ""
     vscode_agy_path = ""
     searched = False
+    manager_source = ""
 
     # 1. Проверяем аргументы командной строки
     if len(sys.argv) > 1:
@@ -445,9 +468,12 @@ def run_cli():
                 main_js_path = ide_path
             else:
                 # Пробуем как Antigravity 2.0 (Manager / language_server)
-                mgr_path = resolve_manager_path(arg)
-                if mgr_path and os.path.isfile(mgr_path):
-                    manager_path = mgr_path
+                mgr_resolution = resolve_manager_target(arg)
+                if mgr_resolution.ok:
+                    manager_path = mgr_resolution.path
+                    manager_source = "command-line argument"
+                    if mgr_resolution.redirected_from_launcher:
+                        info(mgr_resolution.reason)
                 else:
                     # Пробуем как CLI (agy)
                     agy_p = resolve_agy_path(arg)
@@ -455,6 +481,8 @@ def run_cli():
                         agy_path = agy_p
                     else:
                         err(f"Provided path does not exist or invalid: {arg}")
+                        if mgr_resolution.reason:
+                            hint(mgr_resolution.reason)
 
     # 2. Проверяем текущую директорию (для Antigravity IDE)
     if not main_js_path and not manager_path and not agy_path:
@@ -473,6 +501,8 @@ def run_cli():
             main_js_path = find_main_js(ide_root)
 
         manager_path = find_manager_binary()
+        if manager_path:
+            manager_source = "auto-detected"
         agy_path = find_agy_binary()
 
     # VS Code extension и его бинарь agy ищем всегда — независимо от того,
@@ -513,9 +543,12 @@ def run_cli():
                 if ide_path and os.path.isfile(ide_path) and ide_path.endswith("main.js"):
                     main_js_path = ide_path
                 else:
-                    mgr_path = resolve_manager_path(raw)
-                    if mgr_path and os.path.isfile(mgr_path):
-                        manager_path = mgr_path
+                    mgr_resolution = resolve_manager_target(raw)
+                    if mgr_resolution.ok:
+                        manager_path = mgr_resolution.path
+                        manager_source = "manual override"
+                        if mgr_resolution.redirected_from_launcher:
+                            info(mgr_resolution.reason)
                     else:
                         agy_p = resolve_agy_path(raw)
                         if agy_p and os.path.isfile(agy_p):
@@ -525,7 +558,8 @@ def run_cli():
     check_for_updates(silent=True)
 
     redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path=vscode_path,
-                       vscode_agy_path=vscode_agy_path, show_search_line=searched)
+                       vscode_agy_path=vscode_agy_path, show_search_line=searched,
+                       manager_source=manager_source)
 
     while True:
         print_menu_section("PATCH")
@@ -559,7 +593,7 @@ def run_cli():
         # Пустой ввод — не выходим, просто перерисовываем меню
         if choice == "":
             redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
-                               vscode_agy_path, show_search_line=searched)
+                               vscode_agy_path, show_search_line=searched, manager_source=manager_source)
             continue
 
         valid_choices = {str(i) for i in range(1, 13)}
@@ -568,7 +602,7 @@ def run_cli():
             print()
             pause()
             redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
-                               vscode_agy_path, show_search_line=searched)
+                               vscode_agy_path, show_search_line=searched, manager_source=manager_source)
             continue
 
         handled = True
@@ -591,6 +625,7 @@ def run_cli():
                 new_p = offer_download_and_block("Antigravity 2.0", target_type="manager")
                 if new_p:
                     manager_path = new_p
+                    manager_source = "manual override"
                     searched = False
                     do_patch_manager(manager_path)
         elif choice == "3":
@@ -629,7 +664,7 @@ def run_cli():
             check_for_updates(silent=False)
         elif choice == "10":
             print_target_info(main_js_path, manager_path, agy_path, vscode_path=vscode_path,
-                              vscode_agy_path=vscode_agy_path, show_search_line=searched)
+                              vscode_agy_path=vscode_agy_path, show_search_line=searched, manager_source=manager_source)
             print()
             if confirmed("Open GitHub repository in browser?"):
                 url = "https://github.com/AvenCores/open-antigravity-unlock"
@@ -640,7 +675,7 @@ def run_cli():
         elif choice == "11":
             while True:
                 redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
-                                   vscode_agy_path, show_search_line=searched)
+                                   vscode_agy_path, show_search_line=searched, manager_source=manager_source)
                 print_menu_section("SELECT CUSTOM PATH")
                 print_menu_row("1", "Antigravity IDE path", "folder or main.js", COLOR_GREEN)
                 print_menu_row("2", "Antigravity 2.0 path", "folder or language_server binary", COLOR_GREEN)
@@ -682,13 +717,18 @@ def run_cli():
                      print_path_examples()
                      raw = input(color("\n  Antigravity 2.0 Path > ", COLOR_CYAN, COLOR_BOLD)).strip()
                      if raw:
-                         new_path = resolve_manager_path(raw)
-                         if new_path and os.path.isfile(new_path):
-                             manager_path = new_path
+                         mgr_resolution = resolve_manager_target(raw)
+                         if mgr_resolution.ok:
+                             manager_path = mgr_resolution.path
+                             manager_source = "manual override"
                              searched = False
+                             if mgr_resolution.redirected_from_launcher:
+                                 info(mgr_resolution.reason)
                              ok("Antigravity 2.0 path updated!")
                          else:
-                             err("Could not resolve a valid Antigravity 2.0 target (language_server not found).")
+                             err("Could not resolve a valid Antigravity 2.0 target.")
+                             if mgr_resolution.reason:
+                                 hint(mgr_resolution.reason)
                      print()
                      pause()
                 elif sub_choice == "3":
@@ -745,4 +785,4 @@ def run_cli():
         if handled:
             pause()
         redraw_main_screen(main_js_path, manager_path, agy_path, vscode_path,
-                           vscode_agy_path, show_search_line=searched)
+                           vscode_agy_path, show_search_line=searched, manager_source=manager_source)

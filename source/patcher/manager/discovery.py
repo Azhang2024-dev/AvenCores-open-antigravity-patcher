@@ -4,6 +4,7 @@ import glob
 import shutil
 import struct
 import json
+from dataclasses import dataclass
 
 
 def clean_path(raw_path):
@@ -130,37 +131,115 @@ def find_manager_binary():
     return deduped[0] if deduped else ""
 
 
-def resolve_manager_path(raw_path):
+@dataclass(frozen=True)
+class ManagerTargetResolution:
+    """Result of validating a Manager target selection.
+
+    ``path`` is the backend to use (possibly remapped from the desktop
+    launcher); it is empty when the selection is rejected. ``code`` is stable
+    for tests and callers, while ``reason`` is user-facing English text.
+    """
+    requested: str
+    path: str = ""
+    code: str = ""
+    reason: str = ""
+
+    @property
+    def ok(self):
+        return bool(self.path)
+
+    @property
+    def redirected_from_launcher(self):
+        return self.code == "redirected_launcher"
+
+
+def _manager_backend_name():
+    return "language_server.exe" if os.name == "nt" else "language_server"
+
+
+def _candidate_backend_for_launcher(resolved):
+    """Map Antigravity's Electron launcher to its backend binary, if present."""
+    base = os.path.basename(resolved)
+    lower = base.lower()
+    candidates = []
+    if lower == "antigravity.exe":
+        candidates.append(os.path.join(os.path.dirname(resolved), "resources", "bin", "language_server.exe"))
+    elif lower == "antigravity" and sys.platform == "darwin":
+        # .../Antigravity.app/Contents/MacOS/Antigravity
+        contents = os.path.dirname(os.path.dirname(resolved))
+        candidates.append(os.path.join(contents, "Resources", "bin", "language_server"))
+        candidates.append(os.path.join(contents, "resources", "bin", "language_server"))
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return candidate
+    return ""
+
+
+def resolve_manager_target(raw_path):
+    """Validate a user/CLI supplied Manager target without accepting arbitrary files.
+
+    Accepted: an installed app directory, the language_server backend itself,
+    or the Antigravity.exe desktop launcher (remapped to the backend).
+    Everything else returns a failed result with a reason and is never patched.
+    """
     if not raw_path:
-        return ""
-    cleaned = clean_path(raw_path)
+        return ManagerTargetResolution(requested="", code="empty", reason="No Manager path was provided.")
+    cleaned = clean_path(str(raw_path))
     if not cleaned:
-        return ""
+        return ManagerTargetResolution(requested="", code="empty", reason="No Manager path was provided.")
     resolved = os.path.abspath(os.path.expandvars(os.path.expanduser(cleaned)))
-    
+
     if os.path.isfile(resolved):
         name = os.path.basename(resolved).lower()
         if name in ("language_server", "language_server.exe"):
-            return resolved
-        return resolved
-        
+            return ManagerTargetResolution(requested=resolved, path=resolved, code="backend")
+        backend = _candidate_backend_for_launcher(resolved)
+        if backend:
+            return ManagerTargetResolution(
+                requested=resolved, path=backend, code="redirected_launcher",
+                reason=f"{os.path.basename(resolved)} is the desktop launcher; using its Manager backend: {backend}",
+            )
+        if name in ("antigravity.exe", "antigravity"):
+            expected = _manager_backend_name()
+            return ManagerTargetResolution(
+                requested=resolved, code="launcher_without_backend",
+                reason=f"{os.path.basename(resolved)} is the desktop launcher, and its Manager backend ({expected}) was not found beside it.",
+            )
+        return ManagerTargetResolution(
+            requested=resolved, code="unsupported_file",
+            reason=f"{os.path.basename(resolved)} is not the Antigravity Manager backend. Select the app folder or resources{os.sep}bin{os.sep}{_manager_backend_name()}.",
+        )
+
     if os.path.isdir(resolved):
-        rel = os.path.join("resources", "bin", "language_server" + (".exe" if os.name == "nt" else ""))
-        path1 = os.path.join(resolved, rel)
-        if os.path.isfile(path1):
-            return path1
-        # macOS app contents (Resources/resources — разный регистр в сборках)
+        backend_name = _manager_backend_name()
+        candidates = [
+            os.path.join(resolved, "resources", "bin", backend_name),
+            os.path.join(resolved, backend_name),
+        ]
         if sys.platform == "darwin":
-            for sub in ("Contents/Resources/bin/language_server", "Contents/resources/bin/language_server"):
-                path2 = os.path.join(resolved, sub)
-                if os.path.isfile(path2):
-                    return path2
-        # direct bin inside
-        path3 = os.path.join(resolved, "language_server" + (".exe" if os.name == "nt" else ""))
-        if os.path.isfile(path3):
-            return path3
-            
-    return ""
+            candidates += [
+                os.path.join(resolved, "Contents", "Resources", "bin", "language_server"),
+                os.path.join(resolved, "Contents", "resources", "bin", "language_server"),
+            ]
+        for candidate in candidates:
+            if os.path.isfile(candidate):
+                return ManagerTargetResolution(requested=resolved, path=candidate, code="directory")
+        return ManagerTargetResolution(
+            requested=resolved, code="backend_not_found",
+            reason=f"The Antigravity Manager backend ({backend_name}) was not found under {resolved}.",
+        )
+
+    return ManagerTargetResolution(requested=resolved, code="not_found", reason=f"Path does not exist: {resolved}")
+
+
+def resolve_manager_path(raw_path):
+    """Backward-compatible string wrapper around resolve_manager_target()."""
+    return resolve_manager_target(raw_path).path
+
+
+def is_manager_backend(path):
+    """True only for an existing file whose name is the Manager backend."""
+    return bool(path) and os.path.isfile(path) and os.path.basename(path).lower() in ("language_server", "language_server.exe")
 
 
 def _read_asar_header(f):

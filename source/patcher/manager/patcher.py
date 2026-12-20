@@ -30,7 +30,18 @@ from patcher.utils.file import (
     ensure_macos_writable,
 )
 from patcher.utils.update import handle_patch_failure
-from patcher.utils.admin import terminate_processes
+from patcher.utils.winlock import (
+    STATE_ACCESS_DENIED,
+    STATE_IN_USE,
+    STATE_MISSING,
+    STATE_OTHER,
+    STATE_READ_ONLY,
+    check_target_access,
+    collect_close_pids,
+    format_holders,
+    terminate_pids,
+    wait_for_writable,
+)
 from patcher.utils.atomic import atomic_replace_posix, apply_patches_to_data
 
 BAK_EXT = ".agybak"
@@ -132,7 +143,7 @@ MANAGER_GATE_ARM64 = Gate(
 MANAGER_GATE = MultiGate(MANAGER_GATE_X64, MANAGER_GATE_ARM64, desc="hasValidAuth=true")
 
 
-from patcher.manager.discovery import find_asar_relative_to_manager, read_package_json_from_asar
+from patcher.manager.discovery import find_asar_relative_to_manager, read_package_json_from_asar, resolve_manager_target
 
 def check_antigravity_version(asar_path):
     ver_str = read_package_json_from_asar(asar_path)
@@ -178,24 +189,77 @@ def _mapped(path):
 
 
 def is_locked(path):
-    """
-    True, если файл занят (приложение запущено).
+    """Legacy boolean wrapper: True only for a Windows sharing/lock violation.
 
-    На POSIX замена файла через os.replace возможна даже при работающем процессе,
-    поэтому блокирующим считаем только Windows.
-
-    Примечание: на POSIX это не гарантирует, что файл не используется.
-    Если нужна проверка на занятость, требуется более сложная логика
-    (например, проверка процессов или файловые блокировки).
+    New code should call check_target_access() to distinguish in-use files from
+    read-only files, ACL denials, missing files, and other errors.
     """
     if os.name != "nt":
         return False
+    return check_target_access(path).state == STATE_IN_USE
 
-    try:
-        with open(path, "r+b"):
-            return False
-    except OSError:
-        return True
+
+def _report_access_problem(access, prefix="Target file"):
+    """Print an evidence-based explanation for a non-writable target."""
+    code = f" (Windows error {access.winerror})" if getattr(access, "winerror", None) else ""
+    if access.state == STATE_IN_USE:
+        err(f"{prefix} is in use by another process{code}.")
+        if access.holders:
+            hint("In use by: " + format_holders(access.holders))
+        else:
+            hint("The holder could not be identified; another process or filter driver is using the file.")
+    elif access.state == STATE_READ_ONLY:
+        err(f"{prefix} is read-only{code}. Clear its read-only attribute and retry.")
+    elif access.state == STATE_ACCESS_DENIED:
+        err(f"Opening {prefix.lower()} for writing was denied{code}.")
+        hint("This indicates a permissions/ACL or security-software denial. It does not prove Antigravity is running.")
+    elif access.state == STATE_MISSING:
+        err(f"{prefix} was not found at {access.path}")
+    elif access.state == STATE_OTHER:
+        err(f"Cannot open {prefix.lower()} for writing{code}: {access.detail or 'unknown error'}")
+    else:
+        err(f"Cannot open {prefix.lower()} for writing: {access.detail or access.state}")
+
+
+def _offer_close_related(path, access, confirmed):
+    """With explicit consent, close only detected holders and same-install main processes."""
+    pids = collect_close_pids(path, access.holders)
+    if not pids:
+        warn("No related running processes were identified for automatic close.")
+        hint("Close Antigravity normally, then return to the menu and retry.")
+        return access
+    names = ", ".join(f"PID {pid}" for pid in pids)
+    if not confirmed(f"Close only these related processes ({names}) and retry?"):
+        hint("No processes were closed.")
+        return access
+    results = terminate_pids(pids)
+    succeeded = [pid for pid, ok_value in results.items() if ok_value]
+    failed = [pid for pid, ok_value in results.items() if not ok_value]
+    if succeeded:
+        info("Close requested for: " + ", ".join(f"PID {pid}" for pid in succeeded))
+    if failed:
+        warn("Could not terminate: " + ", ".join(f"PID {pid}" for pid in failed))
+    info("Waiting up to 10 seconds for the file to be released...")
+    released = wait_for_writable(path, timeout=10.0, interval=0.25)
+    if released.writable:
+        ok("Target file is now writable.")
+    else:
+        print()
+        _report_access_problem(released, prefix="Target file is still unavailable")
+    return released
+
+
+def _resolve_target_access(path, access, allow_close, confirmed):
+    """Report access state and, for in_use only, optionally recover after consent."""
+    _report_access_problem(access)
+    if access.state == STATE_IN_USE:
+        if allow_close:
+            released = _offer_close_related(path, access, confirmed)
+            if not released.writable:
+                hint("Close Antigravity normally, then return to the menu and retry.")
+            return released
+        hint("Close Antigravity normally, then return to the menu and retry.")
+    return access
 
 
 def get_status(path):
@@ -258,6 +322,16 @@ def do_patch_manager(path):
         offer_download_and_block("Antigravity 2.0")
         return
 
+    # Defense in depth: even a direct caller cannot patch an arbitrary EXE.
+    resolution = resolve_manager_target(path)
+    if not resolution.ok:
+        err("Invalid Antigravity Manager target.")
+        hint(resolution.reason)
+        return
+    if os.path.normcase(os.path.abspath(resolution.path)) != os.path.normcase(os.path.abspath(path)):
+        warn(resolution.reason)
+        path = resolution.path
+
     hash_before = file_hash(path)
     info(f"Target: {color(path, COLOR_CYAN)}")
     hint(f"Size: {color(format_bytes(file_size(path)), COLOR_CYAN)}")
@@ -285,16 +359,11 @@ def do_patch_manager(path):
     write_success = False
     off = 0
     for attempt in range(2):
-        if is_locked(path):
-            if attempt == 0:
-                warn("Binary is locked (Antigravity Manager is running).")
-                if confirmed("Would you like to automatically close running Antigravity processes and retry?"):
-                    terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
-                    import time
-                    time.sleep(1.5)
-                    continue
-            err("File is locked — close the app first.")
-            return
+        access = check_target_access(path)
+        if not access.writable:
+            access = _resolve_target_access(path, access, allow_close=(attempt == 0), confirmed=confirmed)
+            if not access.writable:
+                return
 
         matched_gate = None
         try:
@@ -364,12 +433,17 @@ def do_patch_manager(path):
                     import time
                     time.sleep(0.5)
                     continue
-                warn(f"Permission denied (file locked): {e}")
-                if confirmed("Would you like to automatically close running processes and retry?"):
-                    terminate_processes(["Antigravity", "Antigravity IDE", "antigravity", "antigravity-ide", "language_server"])
-                    import time
-                    time.sleep(1.5)
-                    continue
+                access = check_target_access(path)
+                if access.state == STATE_IN_USE:
+                    access = _resolve_target_access(path, access, allow_close=True, confirmed=confirmed)
+                    if access.writable:
+                        continue
+                    return
+                if not access.writable:
+                    _report_access_problem(access, prefix="Target file could not be written")
+                err(f"Write error (Permission denied): {e}")
+                handle_patch_failure()
+                return
             err(f"Write error (Permission denied): {e}")
             if sys.platform == "darwin":
                 hint("Close Antigravity and re-run with sudo: sudo python main.py")
@@ -431,8 +505,10 @@ def do_restore_manager(path):
             hint("Restore cancelled.")
             return
 
-    if is_locked(path):
-        err("Binary is locked — close the app first.")
+    access = check_target_access(path)
+    if not access.writable:
+        _report_access_problem(access)
+        hint("Close Antigravity normally, then retry restore.")
         return
 
     if not confirmed("Restore Manager from backup?"):
